@@ -14,8 +14,12 @@ import sqlite3
 from flask import (Flask, Response, abort, current_app, flash, g, redirect,
                    render_template, request, url_for)
 
-from core import compute_candidates, count_splits, first_split
+from core import (compute_candidate_times, count_splits, first_split,
+                  group_by_timestamp)
 from timeutil import fmt_dur, fmt_ts, parse_duration_ms, parse_time_ms
+
+# 核对页时刻组内分页：每页读数条数
+READING_PAGE_SIZE = 20
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DATABASE = os.environ.get("DATABASE") or os.path.join(BASE_DIR, "data", "laps.db")
@@ -76,6 +80,8 @@ def get_db():
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA busy_timeout = 5000")
+        # WAL：读请求持有一致性快照期间，其它线程/进程的补报写入仍可提交
+        conn.execute("PRAGMA journal_mode = WAL")
         g.db = conn
     return g.db
 
@@ -97,41 +103,65 @@ def get_participant_or_404(db, rid, bib):
 
 
 def build_state(db, race, part):
-    """读取某参赛号的读数与确认记录，计算每圈候选与完整分圈数量。"""
+    """读取某参赛号的读数与确认记录，按过线时刻归组计算每圈候选时刻、
+    完整分圈数量（同刻不同读数号任选算作不同分圈）与唯一分圈。"""
     bib = part["bib"]
     rows = db.execute(
         "SELECT id, reading_uid, cross_ms, upload_id FROM readings "
         "WHERE race_id = ? AND bib = ? ORDER BY cross_ms, id",
         (race["id"], bib),
     ).fetchall()
-    times = [r["cross_ms"] for r in rows]
-    idx_by_id = {r["id"]: i for i, r in enumerate(rows)}
-    confirmed_idx = {}
+    times, groups = group_by_timestamp(rows)
+    tidx_by_id, rowidx_by_id = {}, {}
+    for tidx, idxs in enumerate(groups):
+        for i in idxs:
+            tidx_by_id[rows[i]["id"]] = tidx
+            rowidx_by_id[rows[i]["id"]] = i
+
+    # 已确认圈次 → (时刻下标, 读数行)；同圈只采用所选读数，组内权重按 1 计。
+    # 注意：sqlite3.Row 按值比较，同刻不同读数号会判等，因此一律以 id 映射。
+    confirmed_tidx, confirmed_reading = {}, {}
     for c in db.execute(
         "SELECT lap_no, reading_id FROM confirmations WHERE race_id = ? AND bib = ?",
         (race["id"], bib),
     ):
-        i = idx_by_id.get(c["reading_id"])
-        if i is not None:
-            confirmed_idx[c["lap_no"]] = i
-    candidates, ok = compute_candidates(
+        rid = c["reading_id"]
+        if rid in tidx_by_id:
+            confirmed_tidx[c["lap_no"]] = tidx_by_id[rid]
+            confirmed_reading[c["lap_no"]] = rows[rowidx_by_id[rid]]
+
+    candidates, ok = compute_candidate_times(
         times, part["start_ms"], race["lap_count"],
-        race["min_lap_ms"], race["max_lap_ms"], confirmed_idx,
+        race["min_lap_ms"], race["max_lap_ms"], confirmed_tidx,
     )
+    # 每个时刻组可任选的读数条数；已确认圈所在组对该圈只算 1 条
+    group_sizes = [len(g) for g in groups]
     count = (
-        count_splits(candidates, times, part["start_ms"], race["lap_count"],
-                     race["min_lap_ms"], race["max_lap_ms"], cap=2)
+        count_splits(candidates, times, group_sizes, part["start_ms"],
+                     race["lap_count"], race["min_lap_ms"], race["max_lap_ms"],
+                     confirmed_laps=confirmed_tidx.keys(), cap=2)
         if ok else 0
     )
-    split = (
+    # 唯一分圈：时刻序列唯一，且每个时刻组在对应圈都只有 1 条可选读数
+    split_tidx = (
         first_split(candidates, times, part["start_ms"], race["lap_count"],
                     race["min_lap_ms"], race["max_lap_ms"])
         if count == 1 else None
     )
+    split = None
+    if split_tidx is not None:
+        split = []
+        for lap_no, tidx in enumerate(split_tidx, 1):
+            if lap_no in confirmed_reading:
+                # 已确认圈只采用所选读数（同刻其它读数不进入分圈）
+                split.append(rowidx_by_id[confirmed_reading[lap_no]["id"]])
+            else:
+                split.append(groups[tidx][0])
     return {
-        "rows": rows, "times": times, "idx_by_id": idx_by_id,
-        "confirmed_idx": confirmed_idx, "candidates": candidates,
-        "count": count, "split": split,
+        "rows": rows, "times": times, "groups": groups,
+        "tidx_by_id": tidx_by_id, "confirmed_tidx": confirmed_tidx,
+        "confirmed_reading": confirmed_reading,
+        "candidate_tidx": candidates, "count": count, "split": split,
     }
 
 
@@ -188,10 +218,22 @@ def create_app(config=None):
     app.add_template_filter(fmt_ts, "ts")
     app.add_template_filter(fmt_dur, "dur")
 
+    @app.before_request
+    def begin_read_snapshot():
+        """每个请求先开启一个读事务，使本次核对/下载看到的分组、确认与读数
+        始终来自同一份已提交数据（SQLite 事务内为一致性快照）。写路由会在
+        自己的 BEGIN IMMEDIATE 前回滚该快照事务。"""
+        if request.method == "GET":
+            get_db().execute("BEGIN")
+            g.read_snapshot = True
+
     @app.teardown_appcontext
     def close_db(exc):
         db = g.pop("db", None)
         if db is not None:
+            if g.pop("read_snapshot", False):
+                # 结束只读快照（正常提交或异常回滚都不会写入任何内容）
+                db.execute("ROLLBACK" if exc else "COMMIT")
             db.close()
 
     with app.app_context():
@@ -476,35 +518,108 @@ def create_app(config=None):
         race = get_race_or_404(db, rid)
         part = get_participant_or_404(db, rid, bib)
         state = build_state(db, race, part)
-        rows, confirmed_idx = state["rows"], state["confirmed_idx"]
+        rows, groups, times = state["rows"], state["groups"], state["times"]
+        confirmed_tidx = state["confirmed_tidx"]
+        confirmed_reading = state["confirmed_reading"]
+        candidate_tidx = state["candidate_tidx"]
+
+        upload_names = {
+            u["id"]: u["filename"]
+            for u in db.execute("SELECT id, filename FROM uploads WHERE race_id = ?",
+                                (rid,))
+        }
+
+        def page_arg(name):
+            try:
+                return max(1, int(request.args.get(name, 1)))
+            except (TypeError, ValueError):
+                return 1
+
+        def review_url(**changes):
+            args = request.args.to_dict()
+            for k, v in changes.items():
+                if v is None:
+                    args.pop(k, None)
+                else:
+                    args[k] = str(v)
+            return url_for("review", rid=rid, bib=bib, **args)
+
+        def reading_pager(total, page, **keep):
+            pages = max(1, (total + READING_PAGE_SIZE - 1) // READING_PAGE_SIZE)
+            page = min(max(1, page), pages)
+            start = (page - 1) * READING_PAGE_SIZE
+            return {
+                "page": page, "pages": pages, "total": total,
+                "items": range(start, min(start + READING_PAGE_SIZE, total)),
+                "prev_url": review_url(page=page - 1, **keep) if page > 1 else None,
+                "next_url": review_url(page=page + 1, **keep) if page < pages else None,
+            }
+
+        # 候选时刻分组：?lap=圈次&t=时刻，展开该圈该时刻；?page=组内读数分页
+        open_lap = page_arg("lap")
+        try:
+            open_ts = int(request.args.get("t", ""))
+        except (TypeError, ValueError):
+            open_ts = None
+
         laps = []
         for no in range(1, race["lap_count"] + 1):
-            entry = {"no": no, "confirmed": None, "lap_time": None, "candidates": []}
             if no == 1:
                 prev_ms = part["start_ms"]
-            elif no - 1 in confirmed_idx:
-                prev_ms = rows[confirmed_idx[no - 1]]["cross_ms"]
+            elif no - 1 in confirmed_tidx:
+                prev_ms = times[confirmed_tidx[no - 1]]
             else:
                 prev_ms = None
-            if no in confirmed_idx:
-                r = rows[confirmed_idx[no]]
+            entry = {"no": no, "confirmed": None, "lap_time": None, "groups": []}
+            if no in confirmed_tidx:
+                r = confirmed_reading[no]
                 entry["confirmed"] = r
                 if prev_ms is not None:
                     entry["lap_time"] = r["cross_ms"] - prev_ms
-            else:
-                for idx in state["candidates"].get(no, []):
-                    r = rows[idx]
-                    entry["candidates"].append({
-                        "id": r["id"],
-                        "reading_uid": r["reading_uid"],
-                        "cross_ms": r["cross_ms"],
-                        "upload_id": r["upload_id"],
-                        "lap_time": (r["cross_ms"] - prev_ms) if prev_ms is not None else None,
-                    })
+                laps.append(entry)
+                continue
+            for tidx in candidate_tidx.get(no, []):
+                idxs = groups[tidx]
+                ts = times[tidx]
+                is_open = open_lap == no and open_ts == ts
+                g = {
+                    "tidx": tidx, "cross_ms": ts, "n_readings": len(idxs),
+                    "lap_time": (ts - prev_ms) if prev_ms is not None else None,
+                    "open": is_open, "open_url": review_url(lap=no, t=ts, page=1),
+                    "close_url": review_url(lap=None, t=None, page=None),
+                    "readings": None, "pager": None,
+                }
+                if is_open:
+                    pager = reading_pager(len(idxs), page_arg("page"))
+                    g["pager"] = pager
+                    g["readings"] = [
+                        rows[idxs[k]] for k in pager["items"]
+                    ]
+                entry["groups"].append(g)
             laps.append(entry)
+
+        # 原始读数按时刻翻看：?raw=时刻组页码（每组一页），未指定时折叠
+        raw_open = "raw" in request.args
+        raw_groups = []
+        for tidx, idxs in enumerate(groups):
+            raw_groups.append({
+                "tidx": tidx, "cross_ms": times[tidx],
+                "n_readings": len(idxs),
+                "readings": [rows[i] for i in idxs],
+            })
+        raw_pages = len(raw_groups)
+        raw_page = min(page_arg("raw"), max(1, raw_pages))
+        raw_current = raw_groups[raw_page - 1] if (raw_groups and raw_open) else None
+        raw_pager = {
+            "page": raw_page, "pages": raw_pages,
+            "prev_url": review_url(raw=raw_page - 1) if raw_page > 1 else None,
+            "next_url": review_url(raw=raw_page + 1) if raw_page < raw_pages else None,
+        }
         return render_template(
             "review.html", race=race, bib=bib, part=part, laps=laps,
-            split_count=state["count"], all_readings=rows,
+            split_count=state["count"], upload_names=upload_names,
+            raw_groups=raw_groups, raw_current=raw_current, raw_pager=raw_pager,
+            raw_open=raw_open, page_size=READING_PAGE_SIZE,
         )
 
     @app.post("/races/<int:rid>/bibs/<bib>/confirm")
@@ -553,16 +668,25 @@ def create_app(config=None):
                 "SELECT id, cross_ms FROM readings WHERE race_id = ? AND bib = ? "
                 "ORDER BY cross_ms, id", (rid, bib)
             ).fetchall()
-            times = [r["cross_ms"] for r in rows]
-            idx_by_id = {r["id"]: i for i, r in enumerate(rows)}
-            confirmed_idx = {lap: idx_by_id[r] for lap, r in existing.items()
-                             if r in idx_by_id}
-            confirmed_idx[lap_no] = idx_by_id[reading_id]
-            candidates, ok = compute_candidates(
+            times, groups = group_by_timestamp(rows)
+            tidx_by_id = {}
+            for ti, idxs in enumerate(groups):
+                for i in idxs:
+                    tidx_by_id[rows[i]["id"]] = ti
+            confirmed_tidx = {lap: tidx_by_id[r] for lap, r in existing.items()
+                              if r in tidx_by_id}
+            chosen_tidx = tidx_by_id.get(reading_id)
+            if chosen_tidx is None:
+                db.execute("ROLLBACK")
+                flash("冲突：读数不存在或不属于该参赛号，已保留原决定。", "error")
+                return redirect(url_for("review", rid=rid, bib=bib))
+            # 该圈确认后只采用所选读数：固定其时刻组
+            confirmed_tidx[lap_no] = chosen_tidx
+            candidates, ok = compute_candidate_times(
                 times, part["start_ms"], race["lap_count"],
-                race["min_lap_ms"], race["max_lap_ms"], confirmed_idx,
+                race["min_lap_ms"], race["max_lap_ms"], confirmed_tidx,
             )
-            if ok and idx_by_id[reading_id] in candidates.get(lap_no, ()):
+            if ok and chosen_tidx in candidates.get(lap_no, ()):
                 db.execute(
                     "INSERT INTO confirmations (race_id, bib, lap_no, reading_id) "
                     "VALUES (?,?,?,?)",

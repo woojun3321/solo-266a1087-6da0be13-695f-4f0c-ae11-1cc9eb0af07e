@@ -35,6 +35,11 @@ th, td {
 th { background: #eef1f5; }
 table.cands { margin: 0.2rem 0; }
 table.cands th { background: #f7f9fb; }
+tr.tgroup-head td { background: #f7f9fb; font-weight: 600; }
+tr.tgroup-body > td { background: #fcfdff; padding-left: 1.4rem; }
+table.reads { width: auto; min-width: 60%; margin: 0.3rem 0; }
+table.reads th, table.reads td { font-size: 0.88rem; }
+.pager { font-size: 0.88rem; color: #444; margin: 0.3rem 0; }
 a { color: #1f5fbf; }
 .btn {
   display: inline-block;

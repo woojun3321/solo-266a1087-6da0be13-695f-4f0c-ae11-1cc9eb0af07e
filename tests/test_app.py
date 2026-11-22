@@ -195,6 +195,87 @@ class AppTest(unittest.TestCase):
                         follow_redirects=True)
         self.assertIn("已存在".encode(), r.data)
 
+    # ---------- 同一毫秒多条读数：按时刻归组 ----------
+
+    def test_same_ms_readings_grouped_as_one_candidate_time(self):
+        # 第 1 圈两台设备同一毫秒各报一条，另两圈各一条
+        self.upload("r1,A1,1150000\nr2,A1,1150000\n"
+                    "r3,A1,1300000\nr4,A1,1450000\n")
+        rv = self.c.get("/races/1/bibs/A1/review")
+        self.assertEqual(rv.status_code, 200)
+        # 时刻层面只有一个候选时刻，可选读数 2 条
+        self.assertIn("可选读数".encode(), rv.data)
+        self.assertIn("2 条".encode(), rv.data)
+        # 同刻不同读数号任选 → 分圈不唯一，下载暂停
+        rv = self.c.get("/races/1/bibs/A1/splits.csv")
+        self.assertEqual(rv.status_code, 409)
+        # 点开时刻后两条读数号与来源批次都可见、可分别确认
+        rv = self.c.get("/races/1/bibs/A1/review?lap=1&t=1150000")
+        self.assertIn(b"r1", rv.data)
+        self.assertIn(b"r2", rv.data)
+        self.assertIn("来源批次".encode(), rv.data)
+
+    def test_confirm_one_reading_of_same_ms_group_makes_unique(self):
+        self.upload("r1,A1,1150000\nr2,A1,1150000\n"
+                    "r3,A1,1300000\nr4,A1,1450000\n")
+        # 确认组内 r2：该圈只采用所选读数 → 分圈恢复唯一
+        r = self.c.post("/races/1/bibs/A1/confirm",
+                        data={"lap_no": 1, "reading_id": self.reading_id("r2")},
+                        follow_redirects=True)
+        self.assertIn("已确认读数 r2".encode(), r.data)
+        rv = self.c.get("/races/1/bibs/A1/splits.csv")
+        self.assertEqual(rv.status_code, 200)
+        text = rv.data.decode()
+        # CSV 写明实际采用的读数号
+        self.assertIn("1,r2,150000", text)
+        self.assertNotIn("r1", text)
+
+    def test_late_same_ms_backup_pauses_download(self):
+        # 初始分圈唯一可下载
+        self.upload("r1,A1,1150000\nr2,A1,1300000\nr3,A1,1450000\n")
+        self.assertEqual(self.c.get("/races/1/bibs/A1/splits.csv").status_code, 200)
+        # 备用机在最后一圈同一毫秒补报：时刻序列不变，但分圈不再唯一
+        self.upload("r4,A1,1450000\n")
+        self.assertEqual(self.c.get("/races/1/bibs/A1/splits.csv").status_code, 409)
+
+    def test_review_raw_readings_paginated_by_timestamp(self):
+        self.upload("r1,A1,1150000\nr2,A1,1150000\n"
+                    "r3,A1,1300000\nr4,A1,1450000\n")
+        # 原始读数按时刻翻看：第 1 个时刻含同刻 2 条
+        rv = self.c.get("/races/1/bibs/A1/review?raw=1")
+        self.assertIn(b"r1", rv.data)
+        self.assertIn(b"r2", rv.data)
+        self.assertIn("3 个时刻".encode(), rv.data)
+        # 翻到第 2 个时刻只看到 1300000 的读数
+        rv = self.c.get("/races/1/bibs/A1/review?raw=2")
+        self.assertIn(b"r3", rv.data)
+        self.assertNotIn(b"r1", rv.data)
+
+    def test_candidate_group_reading_pagination(self):
+        # 同刻 25 条读数：组内分页每页 20 条
+        lines = "\n".join(f"r{i:02d},A1,1150000" for i in range(1, 26))
+        lines += "\nr30,A1,1300000\nr31,A1,1450000\n"
+        self.upload(lines)
+        rv = self.c.get("/races/1/bibs/A1/review?lap=1&t=1150000&page=1")
+        self.assertIn(b"r01", rv.data)
+        self.assertIn(b"r20", rv.data)
+        self.assertNotIn(b"r21", rv.data)
+        self.assertIn("下一页".encode(), rv.data)
+        rv = self.c.get("/races/1/bibs/A1/review?lap=1&t=1150000&page=2")
+        self.assertIn(b"r21", rv.data)
+        self.assertIn(b"r25", rv.data)
+        self.assertNotIn(b"r01", rv.data)
+
+    def test_snapshot_uses_committed_data_only(self):
+        self.upload("r1,A1,1150000\nr2,A1,1300000\nr3,A1,1450000\n")
+        # 未提交数据不会出现在任何核对/下载响应中；已提交数据三个页面一致
+        for url in ["/races/1/bibs/A1/review",
+                    "/races/1/bibs/A1/splits.csv",
+                    "/races/1/downloads", "/races/1"]:
+            rv = self.c.get(url)
+            self.assertEqual(rv.status_code, 200, url)
+            self.assertNotIn(b"r4", rv.data)
+
 
 if __name__ == "__main__":
     unittest.main()

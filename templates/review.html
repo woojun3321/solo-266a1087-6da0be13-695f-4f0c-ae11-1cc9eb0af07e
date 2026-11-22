@@ -20,7 +20,7 @@
 </p>
 
 <table class="laps">
-  <thead><tr><th style="width:6em">圈次</th><th>状态 / 候选读数</th></tr></thead>
+  <thead><tr><th style="width:6em">圈次</th><th>状态 / 候选时刻</th></tr></thead>
   <tbody>
   {% for lap in laps %}
     <tr>
@@ -31,38 +31,70 @@
           ✔ 已确认：读数号 <code>{{ lap.confirmed.reading_uid }}</code>，
           过线 {{ lap.confirmed.cross_ms|ts }}
           {% if lap.lap_time is not none %}，圈时 <strong>{{ lap.lap_time|dur }}</strong>{% endif %}
-          （批次 #{{ lap.confirmed.upload_id }}）
+          （批次 #{{ lap.confirmed.upload_id }}{% if upload_names.get(lap.confirmed.upload_id) %}：{{ upload_names.get(lap.confirmed.upload_id) }}{% endif %}）
           <form method="post" action="{{ url_for('revoke', rid=race.id, bib=bib) }}" class="inline">
             <input type="hidden" name="lap_no" value="{{ lap.no }}">
             <button type="submit" class="linkbtn">撤销确认</button>
           </form>
         </div>
-      {% elif lap.candidates %}
+      {% elif lap.groups %}
         <table class="cands">
           <thead>
-            <tr><th>读数号</th><th>过线时刻 (UTC)</th><th>毫秒</th><th>圈时</th><th>批次</th><th></th></tr>
+            <tr><th>过线时刻 (UTC)</th><th>毫秒</th><th>圈时</th><th>可选读数</th><th></th></tr>
           </thead>
           <tbody>
-          {% for c in lap.candidates %}
-            <tr>
-              <td><code>{{ c.reading_uid }}</code></td>
-              <td>{{ c.cross_ms|ts }}</td>
-              <td>{{ c.cross_ms }}</td>
-              <td>{% if c.lap_time is not none %}{{ c.lap_time|dur }}{% else %}取决于上一圈{% endif %}</td>
-              <td>#{{ c.upload_id }}</td>
+          {% for g in lap.groups %}
+            <tr class="tgroup-head">
+              <td>{{ g.cross_ms|ts }}</td>
+              <td>{{ g.cross_ms }}</td>
+              <td>{% if g.lap_time is not none %}{{ g.lap_time|dur }}{% else %}取决于上一圈{% endif %}</td>
+              <td>{{ g.n_readings }} 条</td>
               <td>
-                <form method="post" action="{{ url_for('confirm', rid=race.id, bib=bib) }}" class="inline">
-                  <input type="hidden" name="lap_no" value="{{ lap.no }}">
-                  <input type="hidden" name="reading_id" value="{{ c.id }}">
-                  <button type="submit">确认此读数</button>
-                </form>
+                {% if g.open %}
+                  <a href="{{ g.close_url }}">收起时刻</a>
+                {% else %}
+                  <a href="{{ g.open_url }}">点开查看读数（{{ g.n_readings }}）</a>
+                {% endif %}
               </td>
             </tr>
+            {% if g.open %}
+            <tr class="tgroup-body">
+              <td colspan="5">
+                <table class="reads">
+                  <thead>
+                    <tr><th>读数号</th><th>来源批次</th><th></th></tr>
+                  </thead>
+                  <tbody>
+                  {% for r in g.readings %}
+                    <tr>
+                      <td><code>{{ r.reading_uid }}</code></td>
+                      <td>#{{ r.upload_id }}{% if upload_names.get(r.upload_id) %}：{{ upload_names.get(r.upload_id) }}{% endif %}</td>
+                      <td>
+                        <form method="post" action="{{ url_for('confirm', rid=race.id, bib=bib) }}" class="inline">
+                          <input type="hidden" name="lap_no" value="{{ lap.no }}">
+                          <input type="hidden" name="reading_id" value="{{ r.id }}">
+                          <button type="submit">确认此读数</button>
+                        </form>
+                      </td>
+                    </tr>
+                  {% endfor %}
+                  </tbody>
+                </table>
+                {% if g.pager.pages > 1 %}
+                <p class="pager">
+                  读数分页 {{ g.pager.page }} / {{ g.pager.pages }}（共 {{ g.pager.total }} 条，每页 {{ page_size }} 条）
+                  {% if g.pager.prev_url %}｜<a href="{{ g.pager.prev_url }}">上一页</a>{% endif %}
+                  {% if g.pager.next_url %}｜<a href="{{ g.pager.next_url }}">下一页</a>{% endif %}
+                </p>
+                {% endif %}
+              </td>
+            </tr>
+            {% endif %}
           {% endfor %}
           </tbody>
         </table>
       {% else %}
-        <span class="bad">无候选读数（读数不足，或已确认圈次与现有读数矛盾）</span>
+        <span class="bad">无候选时刻（读数不足，或已确认圈次与现有读数矛盾）</span>
       {% endif %}
       </td>
     </tr>
@@ -70,18 +102,24 @@
   </tbody>
 </table>
 
-<details>
-  <summary>全部原始读数（{{ all_readings|length }} 条）</summary>
-  {% if all_readings %}
+<details {% if raw_open %}open{% endif %}>
+  <summary>全部原始读数（{{ raw_groups|sum(attribute='n_readings') }} 条，{{ raw_pager.pages }} 个时刻）— 按时刻翻看</summary>
+  {% if raw_current %}
+  <p class="pager">
+    时刻 {{ raw_pager.page }} / {{ raw_pager.pages }}：
+    <strong>{{ raw_current.cross_ms|ts }}</strong>（{{ raw_current.cross_ms }} ms，{{ raw_current.n_readings }} 条读数）
+    {% if raw_pager.prev_url %}｜<a href="{{ raw_pager.prev_url }}">上一时刻</a>{% endif %}
+    {% if raw_pager.next_url %}｜<a href="{{ raw_pager.next_url }}">下一时刻</a>{% endif %}
+  </p>
   <table>
-    <thead><tr><th>读数号</th><th>过线时刻 (UTC)</th><th>毫秒</th><th>批次</th></tr></thead>
+    <thead><tr><th>读数号</th><th>过线时刻 (UTC)</th><th>毫秒</th><th>来源批次</th></tr></thead>
     <tbody>
-    {% for r in all_readings %}
+    {% for r in raw_current.readings %}
       <tr>
         <td><code>{{ r.reading_uid }}</code></td>
         <td>{{ r.cross_ms|ts }}</td>
         <td>{{ r.cross_ms }}</td>
-        <td>#{{ r.upload_id }}</td>
+        <td>#{{ r.upload_id }}{% if upload_names.get(r.upload_id) %}：{{ upload_names.get(r.upload_id) }}{% endif %}</td>
       </tr>
     {% endfor %}
     </tbody>
@@ -91,7 +129,12 @@
   {% endif %}
 </details>
 
-<p class="note">候选读数 = 能与已确认圈次拼成完整分圈（每圈一条、圈时均在有效范围内、第一圈从起跑时刻算起）的读数。
-确认在保存时重新校验：若页面打开后有补报或其他圈被确认，只要本圈尚未确认其它读数、且所选读数仍能与
-已确认圈次拼成完整分圈，即可保存；否则提示冲突并保留原决定。</p>
+<p class="note">
+判圈按过线时刻归组：同一毫秒的读数对判圈等价，同一圈内同刻读数共用候选计算；
+同刻不同读数号可任选时算作不同分圈。核对页逐圈列出能组成完整分圈的候选时刻与可选读数条数，
+点开时刻可分页查看读数号与来源批次，裁判仍确认具体读数；确认后该圈只采用所选读数。
+确认在保存时按当前已提交数据重新校验：若页面打开后有补报或其他圈被确认，只要本圈尚未确认其它读数、
+且所选读数仍能与已确认圈次拼成完整分圈，即可保存；否则提示冲突并保留原决定。
+每次核对与下载的分组、确认和读数均来自同一份已提交数据快照。
+</p>
 {% endblock %}
