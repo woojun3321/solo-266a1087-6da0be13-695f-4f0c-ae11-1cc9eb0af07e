@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}下载 — {{ race.name }}{% endblock %}
+{% block content %}
+<h2>{{ race.name }} — 下载分圈 CSV</h2>
+<p><a href="{{ url_for('race_detail', rid=race.id) }}">← 返回比赛</a></p>
+<p>仅当某参赛号的完整分圈唯一时才可下载；补报导致不再唯一时，该参赛号的下载自动暂停，其余参赛号不受影响。</p>
+{% if items %}
+<table>
+  <thead><tr><th>参赛号</th><th>起跑时刻 (UTC)</th><th>状态</th><th>操作</th></tr></thead>
+  <tbody>
+  {% for it in items %}
+    <tr>
+      <td><strong>{{ it.part.bib }}</strong></td>
+      <td>{{ it.part.start_ms|ts }}</td>
+      <td>
+        {% if it.status == 'unique' %}<span class="good">分圈唯一，可下载</span>
+        {% elif it.status == 'ambiguous' %}<span class="warn">分圈不唯一，已暂停下载</span>
+        {% else %}<span class="bad">无完整分圈</span>{% endif %}
+      </td>
+      <td>
+        {% if it.status == 'unique' %}
+          <a href="{{ url_for('splits_csv', rid=race.id, bib=it.part.bib) }}">下载 CSV</a>
+        {% else %}—{% endif %}
+        ｜<a href="{{ url_for('review', rid=race.id, bib=it.part.bib) }}">逐圈核对</a>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>尚未登记参赛号。</p>
+{% endif %}
+{% endblock %}

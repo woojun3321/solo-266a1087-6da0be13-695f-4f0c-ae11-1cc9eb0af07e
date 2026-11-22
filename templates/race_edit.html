@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>修改比赛参数 — {{ race.name }}</h2>
+<form method="post" class="form">
+  <label>比赛名称 <input name="name" required maxlength="100" value="{{ race.name }}"></label>
+  <label>圈数 <input name="lap_count" type="number" min="1" max="500" required value="{{ race.lap_count }}"></label>
+  <label>最短圈时 <input name="min_lap" required value="{{ race.min_lap_ms }}"></label>
+  <label>最长圈时 <input name="max_lap" required value="{{ race.max_lap_ms }}"></label>
+  <button type="submit">保存</button>
+  <a href="{{ url_for('race_detail', rid=race.id) }}">取消</a>
+</form>
+<p class="note">圈时可填毫秒整数，或 “分:秒.毫秒”。修改参数不会自动重新校验已有确认；圈数不能小于已确认的最大圈次。</p>
+{% endblock %}

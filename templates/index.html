@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>比赛列表</h2>
+<p><a class="btn" href="{{ url_for('race_new') }}">＋ 新建比赛</a></p>
+{% if races %}
+<table>
+  <thead>
+    <tr><th>ID</th><th>名称</th><th>圈数</th><th>有效圈时</th><th>参赛号数</th><th>创建时间 (UTC)</th></tr>
+  </thead>
+  <tbody>
+  {% for r in races %}
+    <tr>
+      <td>{{ r.id }}</td>
+      <td><a href="{{ url_for('race_detail', rid=r.id) }}">{{ r.name }}</a></td>
+      <td>{{ r.lap_count }}</td>
+      <td>{{ r.min_lap_ms|dur }} ~ {{ r.max_lap_ms|dur }}</td>
+      <td>{{ r.n_participants }}</td>
+      <td>{{ r.created_at }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>暂无比赛，请先新建。</p>
+{% endif %}
+{% endblock %}

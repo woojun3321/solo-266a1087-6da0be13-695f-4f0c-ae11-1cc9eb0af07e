@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}上传 CSV — {{ race.name }}{% endblock %}
+{% block content %}
+<h2>{{ race.name }} — 上传过线 CSV</h2>
+<p><a href="{{ url_for('race_detail', rid=race.id) }}">← 返回比赛</a></p>
+<p>每行：<code>读数号,参赛号,过线时刻</code>。过线时刻为 UTC 毫秒（兼容 ISO 8601）。
+读数号在本场比赛内唯一，重复导入自动跳过；可分批多次上传（含备用机补报）。</p>
+
+<form method="post" enctype="multipart/form-data" class="form">
+  <label>选择 CSV 文件 <input type="file" name="file" accept=".csv,text/csv,text/plain"></label>
+  <button type="submit">上传文件</button>
+</form>
+
+<form method="post" class="form">
+  <label>或粘贴 CSV 内容</label>
+  <textarea name="paste" rows="8" cols="64"
+placeholder="reading_uid,bib,cross_ms
+R0001,A101,1732256145123"></textarea>
+  <br><button type="submit">导入粘贴内容</button>
+</form>
+
+<h3>历史批次</h3>
+{% if uploads %}
+<table>
+  <thead><tr><th>批次</th><th>时间 (UTC)</th><th>来源</th><th>新增</th><th>重复</th><th>未登记号码</th></tr></thead>
+  <tbody>
+  {% for u in uploads %}
+    <tr>
+      <td>#{{ u.id }}</td><td>{{ u.uploaded_at }}</td><td>{{ u.filename }}</td>
+      <td>{{ u.inserted }}</td><td>{{ u.duplicates }}</td><td>{{ u.unknown_bib }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>尚无导入批次。</p>
+{% endif %}
+{% endblock %}

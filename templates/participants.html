@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}参赛号 — {{ race.name }}{% endblock %}
+{% block content %}
+<h2>{{ race.name }} — 参赛号与起跑时刻</h2>
+<p><a href="{{ url_for('race_detail', rid=race.id) }}">← 返回比赛</a></p>
+
+<h3>添加单个</h3>
+<form method="post" action="{{ url_for('participant_add', rid=race.id) }}" class="form">
+  <input name="bib" placeholder="参赛号" required>
+  <input name="start" placeholder="起跑时刻（UTC 毫秒或 ISO 8601）" required size="34">
+  <button type="submit">添加</button>
+</form>
+
+<h3>批量添加</h3>
+<form method="post" action="{{ url_for('participants_bulk', rid=race.id) }}" class="form">
+  <textarea name="bulk" rows="6" cols="56"
+placeholder="每行一条：参赛号,起跑时刻
+A101,1732255800000
+A102,2026-11-22T08:30:03.500Z"></textarea>
+  <br><button type="submit">批量导入</button>
+</form>
+
+<h3>已登记（{{ parts|length }}）</h3>
+{% if parts %}
+<table>
+  <thead><tr><th>参赛号</th><th>起跑时刻 (UTC)</th><th>毫秒</th><th>修改起跑时刻</th><th></th></tr></thead>
+  <tbody>
+  {% for p in parts %}
+    <tr>
+      <td><strong>{{ p.bib }}</strong></td>
+      <td>{{ p.start_ms|ts }}</td>
+      <td>{{ p.start_ms }}</td>
+      <td>
+        <form method="post" action="{{ url_for('participant_edit', rid=race.id, pid=p.id) }}" class="inline">
+          <input name="start" value="{{ p.start_ms }}" size="26">
+          <button type="submit">保存</button>
+        </form>
+      </td>
+      <td>
+        <form method="post" action="{{ url_for('participant_delete', rid=race.id, pid=p.id) }}" class="inline"
+              onsubmit="return confirm('删除参赛号 {{ p.bib }} 及其确认记录？');">
+          <button type="submit" class="danger">删除</button>
+        </form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>尚未登记参赛号。</p>
+{% endif %}
+<p class="note">起跑时刻支持 UTC 毫秒整数或 ISO 8601（如 2026-11-22T08:30:00.000Z；无时区时按 UTC）。修改起跑时刻不会自动重新校验已有确认。</p>
+{% endblock %}

@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}{{ race.name }} — 分圈核对{% endblock %}
+{% block content %}
+<h2>{{ race.name }}</h2>
+<p>圈数：{{ race.lap_count }} ｜ 有效圈时：{{ race.min_lap_ms|dur }} ~ {{ race.max_lap_ms|dur }} ｜ 创建：{{ race.created_at }} UTC</p>
+<p class="nav">
+  <a class="btn" href="{{ url_for('participants', rid=race.id) }}">参赛号与起跑时刻</a>
+  <a class="btn" href="{{ url_for('upload', rid=race.id) }}">上传过线 CSV</a>
+  <a class="btn" href="{{ url_for('downloads', rid=race.id) }}">下载分圈 CSV</a>
+  <a class="btn" href="{{ url_for('race_edit', rid=race.id) }}">修改参数</a>
+</p>
+
+<h3>参赛号（{{ statuses|length }}）</h3>
+{% if statuses %}
+<table>
+  <thead>
+    <tr><th>参赛号</th><th>起跑时刻 (UTC)</th><th>已确认圈数</th><th>完整分圈</th><th>操作</th></tr>
+  </thead>
+  <tbody>
+  {% for s in statuses %}
+    <tr>
+      <td><strong>{{ s.part.bib }}</strong></td>
+      <td>{{ s.part.start_ms|ts }}</td>
+      <td>{{ s.confirmed }}/{{ race.lap_count }}</td>
+      <td>
+        {% if s.count == 1 %}<span class="good">唯一</span>
+        {% elif s.count >= 2 %}<span class="warn">不唯一</span>
+        {% else %}<span class="bad">无</span>{% endif %}
+      </td>
+      <td>
+        <a href="{{ url_for('review', rid=race.id, bib=s.part.bib) }}">逐圈核对</a>
+        {% if s.count == 1 %}｜<a href="{{ url_for('splits_csv', rid=race.id, bib=s.part.bib) }}">下载 CSV</a>{% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>尚未登记参赛号，请先到“参赛号与起跑时刻”页登记。</p>
+{% endif %}
+
+{% if unknown_bibs %}
+<p class="warn">存在未登记参赛号的读数：
+  {% for b in unknown_bibs %}<code>{{ b }}</code> {% endfor %}
+  （如需纳入核对，请先登记参赛号。）
+</p>
+{% endif %}
+
+<h3>导入批次</h3>
+{% if uploads %}
+<table>
+  <thead><tr><th>批次</th><th>时间 (UTC)</th><th>来源</th><th>新增</th><th>重复</th><th>未登记号码</th></tr></thead>
+  <tbody>
+  {% for u in uploads %}
+    <tr>
+      <td>#{{ u.id }}</td><td>{{ u.uploaded_at }}</td><td>{{ u.filename }}</td>
+      <td>{{ u.inserted }}</td><td>{{ u.duplicates }}</td><td>{{ u.unknown_bib }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>尚未上传过线 CSV。</p>
+{% endif %}
+
+<h3>危险操作</h3>
+<form method="post" action="{{ url_for('race_delete', rid=race.id) }}"
+      onsubmit="return confirm('确定删除该比赛及其全部数据（参赛号、读数、确认记录）？');">
+  <button type="submit" class="danger">删除比赛</button>
+</form>
+{% endblock %}

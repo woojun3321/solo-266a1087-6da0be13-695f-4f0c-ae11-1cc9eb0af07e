@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block title %}核对 {{ bib }} — {{ race.name }}{% endblock %}
+{% block content %}
+<h2>{{ race.name }} — 参赛号 {{ bib }}</h2>
+<p>
+  起跑时刻：{{ part.start_ms|ts }}（{{ part.start_ms }} ms）｜
+  圈数：{{ race.lap_count }} ｜ 有效圈时：{{ race.min_lap_ms|dur }} ~ {{ race.max_lap_ms|dur }}
+</p>
+<p>
+  当前完整分圈数：
+  {% if split_count == 0 %}<strong class="bad">0（无有效分圈）</strong>
+  {% elif split_count == 1 %}<strong class="good">1（唯一）</strong>
+    — <a href="{{ url_for('splits_csv', rid=race.id, bib=bib) }}">下载分圈 CSV</a>
+  {% else %}<strong class="warn">≥2（不唯一，下载已暂停）</strong>{% endif %}
+</p>
+<p class="nav">
+  <a href="{{ url_for('race_detail', rid=race.id) }}">← 返回比赛</a> ｜
+  <a href="{{ url_for('downloads', rid=race.id) }}">下载页</a> ｜
+  <a href="{{ url_for('review', rid=race.id, bib=bib) }}">刷新</a>
+</p>
+
+<table class="laps">
+  <thead><tr><th style="width:6em">圈次</th><th>状态 / 候选读数</th></tr></thead>
+  <tbody>
+  {% for lap in laps %}
+    <tr>
+      <td><strong>第 {{ lap.no }} 圈</strong></td>
+      <td>
+      {% if lap.confirmed %}
+        <div class="confirmed">
+          ✔ 已确认：读数号 <code>{{ lap.confirmed.reading_uid }}</code>，
+          过线 {{ lap.confirmed.cross_ms|ts }}
+          {% if lap.lap_time is not none %}，圈时 <strong>{{ lap.lap_time|dur }}</strong>{% endif %}
+          （批次 #{{ lap.confirmed.upload_id }}）
+          <form method="post" action="{{ url_for('revoke', rid=race.id, bib=bib) }}" class="inline">
+            <input type="hidden" name="lap_no" value="{{ lap.no }}">
+            <button type="submit" class="linkbtn">撤销确认</button>
+          </form>
+        </div>
+      {% elif lap.candidates %}
+        <table class="cands">
+          <thead>
+            <tr><th>读数号</th><th>过线时刻 (UTC)</th><th>毫秒</th><th>圈时</th><th>批次</th><th></th></tr>
+          </thead>
+          <tbody>
+          {% for c in lap.candidates %}
+            <tr>
+              <td><code>{{ c.reading_uid }}</code></td>
+              <td>{{ c.cross_ms|ts }}</td>
+              <td>{{ c.cross_ms }}</td>
+              <td>{% if c.lap_time is not none %}{{ c.lap_time|dur }}{% else %}取决于上一圈{% endif %}</td>
+              <td>#{{ c.upload_id }}</td>
+              <td>
+                <form method="post" action="{{ url_for('confirm', rid=race.id, bib=bib) }}" class="inline">
+                  <input type="hidden" name="lap_no" value="{{ lap.no }}">
+                  <input type="hidden" name="reading_id" value="{{ c.id }}">
+                  <button type="submit">确认此读数</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        <span class="bad">无候选读数（读数不足，或已确认圈次与现有读数矛盾）</span>
+      {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<details>
+  <summary>全部原始读数（{{ all_readings|length }} 条）</summary>
+  {% if all_readings %}
+  <table>
+    <thead><tr><th>读数号</th><th>过线时刻 (UTC)</th><th>毫秒</th><th>批次</th></tr></thead>
+    <tbody>
+    {% for r in all_readings %}
+      <tr>
+        <td><code>{{ r.reading_uid }}</code></td>
+        <td>{{ r.cross_ms|ts }}</td>
+        <td>{{ r.cross_ms }}</td>
+        <td>#{{ r.upload_id }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>该参赛号暂无读数。</p>
+  {% endif %}
+</details>
+
+<p class="note">候选读数 = 能与已确认圈次拼成完整分圈（每圈一条、圈时均在有效范围内、第一圈从起跑时刻算起）的读数。
+确认在保存时重新校验：若页面打开后有补报或其他圈被确认，只要本圈尚未确认其它读数、且所选读数仍能与
+已确认圈次拼成完整分圈，即可保存；否则提示冲突并保留原决定。</p>
+{% endblock %}
